@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"gopkg.in/go-jose/go-jose.v2/json"
@@ -167,6 +168,10 @@ func TestSignerWithBrokenRand(t *testing.T) {
 	defer resetRandReader()
 
 	for _, alg := range sigAlgs {
+		if (alg == RS256 || alg == RS384 || alg == RS512) && rsaPKCS1v15SignIgnoresRand() {
+			t.Logf("skipping %s: since Go 1.20 crypto/rsa PKCS#1 v1.5 signing is deterministic and never reads rand (%s)", alg, runtime.Version())
+			continue
+		}
 		signingKey, verificationKey := GenerateSigningTestKey(alg)
 		for i, getReader := range readers {
 			RandReader = getReader()
@@ -176,6 +181,16 @@ func TestSignerWithBrokenRand(t *testing.T) {
 			}
 		}
 	}
+}
+
+// rsaPKCS1v15SignIgnoresRand reports whether the running Go release signs
+// RSA PKCS#1 v1.5 without consuming the rand reader (Go 1.20 and later).
+func rsaPKCS1v15SignIgnoresRand() bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(runtime.Version(), "go%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 1 || (major == 1 && minor >= 20)
 }
 
 func TestJWSInvalidKey(t *testing.T) {

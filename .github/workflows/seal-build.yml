@@ -1,0 +1,79 @@
+name: seal-build
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.20'
+          cache: false
+
+      - name: Cache module-zip helper dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-go1.20-x-mod-v0.14.0
+
+      - name: Build packages
+        env:
+          GO111MODULE: 'off'
+          GOPATH: ${{ runner.temp }}/gopath
+        run: |
+          mkdir -p "$GOPATH/src/gopkg.in/go-jose"
+          cp -a "$GITHUB_WORKSPACE" "$GOPATH/src/gopkg.in/go-jose/go-jose.v2"
+          git clone -q --depth 1 -b v2.2.6 https://github.com/alecthomas/kingpin "$GOPATH/src/gopkg.in/alecthomas/kingpin.v2"
+          git clone -q --depth 1 -b v0.16.0 https://github.com/golang/crypto "$GOPATH/src/golang.org/x/crypto"
+          cd "$GOPATH/src/gopkg.in/go-jose/go-jose.v2"
+          go get -d ./...
+          go build -v ./...
+
+      - name: Pack module zip
+        run: |
+          set -euo pipefail
+          helper="$RUNNER_TEMP/modzip"
+          mkdir -p "$helper" "$RUNNER_TEMP/out"
+          cat > "$helper/main.go" <<'EOF'
+          package main
+
+          import (
+          	"log"
+          	"os"
+
+          	"golang.org/x/mod/module"
+          	"golang.org/x/mod/zip"
+          )
+
+          func main() {
+          	m := module.Version{Path: os.Args[1], Version: os.Args[2]}
+          	f, err := os.Create(os.Args[4])
+          	if err != nil {
+          		log.Fatal(err)
+          	}
+          	defer f.Close()
+          	if err := zip.CreateFromDir(f, m, os.Args[3]); err != nil {
+          		log.Fatal(err)
+          	}
+          	log.Printf("created module zip: %s", os.Args[4])
+          }
+          EOF
+          (cd "$helper" && go mod init seal/modzip && go get golang.org/x/mod@v0.14.0)
+          # Pack the tree as checked out, minus this build-only workflow
+          # (upstream ships no .github directory).
+          src="$RUNNER_TEMP/modsrc"
+          cp -a "$GITHUB_WORKSPACE" "$src"
+          rm -rf "$src/.github"
+          (cd "$helper" && go run . github.com/go-jose/go-jose v2.6.2+incompatible "$src" "$RUNNER_TEMP/out/v2.6.2+incompatible.zip")
+          unzip -l "$RUNNER_TEMP/out/v2.6.2+incompatible.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-module-zip
+          path: ${{ runner.temp }}/out/v2.6.2+incompatible.zip
+          if-no-files-found: error
